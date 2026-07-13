@@ -19,6 +19,10 @@ and privacy-safe telemetry. **Prompts and model outputs never leave the device.*
 - **Self-healing updates** — download → verify (SHA-256 + Ed25519) → smoke test
   → **atomic** promote → keep previous for rollback → prune. The working model
   stays live until a new one is fully validated.
+- **Browse & choose models** — a "Choose Model" screen lists every catalog model
+  the device can run and installs the one you pick, alongside the automatic
+  recommend/update path. Ships a signed catalog **bundled in the app**, so it
+  works with no catalog server.
 - **Secure by default** — Keychain secrets, AES-GCM-encrypted model metadata,
   pinned signing key, data-protection file classes.
 
@@ -43,7 +47,10 @@ Sources/EdgeMind/
     Security/     KeychainSecretStore, SecurityManager (CryptoKit)
     Telemetry/    TelemetryManager (local-first, os.Logger mirror)
   Inference/      PerformanceGovernor, InferenceScheduler, EngineFactory, Adapters/
+  Resources/      catalog.json  (signed, bundled model catalog)
   UI/             Chat/, Diagnostics/, Settings/  (iOS-only, `#if os(iOS)`)
+                  Settings/ includes ModelSelectionView ("Choose Model")
+Scripts/          make-bundled-catalog.swift (regenerate the bundled catalog + key)
 Tests/EdgeMindTests/  27 tests: scoring, security, governor, store, registry
 ```
 
@@ -72,10 +79,11 @@ diagnostics, settings, and model-update pipeline all run in the simulator.
    product — Xcode resolves the package graph on open.
 2. Pick a simulator (e.g. **iPhone 16**) in the run-destination menu.
 3. Press **⌘R**. Three tabs appear:
-   - **Chat** — shows "No model installed" until you wire a backend + model.
+   - **Chat** — shows "No model installed" until you install a model (below).
    - **Diagnostics** — live device tier/score, thermal, battery, memory (fully
      works in the simulator).
-   - **Settings** — profile override, privacy switches, "Check for updates".
+   - **Settings** — profile override, privacy switches, auto-update, and
+     **Choose a model** → a picker of device-eligible catalog models to install.
 
 The host target (`EdgeMindHost/EdgeMindHostApp.swift`) is the single `@main`
 entry point; it composes EdgeMind's public `ChatView` / `DiagnosticsDashboard` /
@@ -102,17 +110,25 @@ Info.plist keys above for background model updates.
 
 ### (Optional) See it generate real text
 Chat needs a loaded model, which needs a backend:
-- **Fastest path:** enable the included **llama.cpp** backend (see below), then
-  drop a small GGUF (e.g. a 1–3B Q4 model) and point a local catalog at it, or
-  call `store.install(...)` + `promote(...)` from a debug button.
+- **Fastest path:** enable the included **llama.cpp** backend (see below) and
+  build with `EDGEMIND_LLAMA=1`. The app ships a signed catalog of small
+  open-source GGUF models (SmolLM2 135M/360M, Qwen2.5 0.5B), so **Settings →
+  Choose a model** downloads and installs one directly — no server or debug
+  button needed. The full download → verify → smoke-test → promote pipeline runs
+  in the simulator (CPU inference; see the GPU note below).
 - Metal GPU inference is limited under the simulator; for real throughput run on
   a physical iPhone (select your device as the run destination and set a signing
   Team under **Signing & Capabilities**).
 
 ### Configuration before shipping
-Provide real values in `AppShell.Configuration` (see `App/AppShell.swift`):
-- `catalogURL` — HTTPS URL of your signed model catalog.
-- `trustedPublicKey` — 32-byte Ed25519 **public** key, pinned in the binary.
+`AppShell.Configuration.default` (see `App/AppShell.swift`) reads the signed
+catalog **bundled** in the app (`Sources/EdgeMind/Resources/catalog.json`, a
+`file://` URL) and pins the key that signed it. To ship your own models:
+- Regenerate the bundled catalog with `Scripts/make-bundled-catalog.swift` (edit
+  its model list; it prints the Ed25519 public key to paste into `Configuration`).
+- Or point `catalogURL` at an HTTPS URL of your signed catalog and set
+  `trustedPublicKey` to the matching 32-byte Ed25519 **public** key. Either way
+  every manifest is verified against the pinned key before it is trusted.
 
 > Tip: to verify the package compiles before opening Xcode, run `swift build`
 > from this folder. A green build here means the app target will link cleanly.
@@ -159,8 +175,10 @@ back to Core ML / MLX per the profile's `preferredBackends`.
 
 ## Model catalog & manifest schema
 
-The app fetches a signed catalog. Each manifest is verified **individually**
-against the pinned key; forged/unsigned entries are dropped.
+The app reads a signed catalog — either fetched over HTTPS or the copy
+**bundled in the app** (a `file://` URL; the default). Each manifest is verified
+**individually** against the pinned key; forged/unsigned entries are dropped. The
+"Choose Model" screen then lists the manifests this device can run.
 
 ```jsonc
 {
@@ -185,9 +203,12 @@ against the pinned key; forged/unsigned entries are dropped.
 }
 ```
 
-**Signing (server side):** sign the UTF-8 bytes of the lowercase hex checksum
-with your Ed25519 private key; ship only the public key in the app. This binds
-the manifest to the exact file contents.
+**Signing:** sign the UTF-8 bytes of the lowercase hex checksum with your Ed25519
+private key; ship only the public key in the app. This binds the manifest to the
+exact file contents. `Scripts/make-bundled-catalog.swift` does this for the
+bundled catalog — it pulls each model's size + SHA-256 from Hugging Face LFS
+metadata (no multi-GB download), signs every entry, writes
+`Sources/EdgeMind/Resources/catalog.json`, and prints the public key to pin.
 
 ## Capability scoring
 
