@@ -7,11 +7,8 @@ import EdgeMind
 /// conflict), so this file is the single entry point.
 @main
 struct EdgeMindHostApp: App {
-    #if DEBUG
-    @StateObject private var shell = AppShell(configuration: .localTest)
-    #else
+    // Uses the signed catalog bundled with the app (Configuration.default).
     @StateObject private var shell = AppShell()
-    #endif
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {

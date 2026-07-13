@@ -67,6 +67,14 @@ public struct SettingsView: View {
 
     private var modelSection: some View {
         Section("Models") {
+            if let active = shell.activeModel {
+                LabeledValue("Active model", active.manifest.displayName)
+            }
+            NavigationLink {
+                ModelSelectionView()
+            } label: {
+                Text("Choose a model")
+            }
             Toggle("Auto-update over Wi-Fi while charging", isOn: $working.autoUpdateModels)
                 .onChange(of: working.autoUpdateModels) { _ in persist() }
             Button {

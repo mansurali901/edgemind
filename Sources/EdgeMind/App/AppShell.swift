@@ -20,6 +20,9 @@ public final class AppShell: ObservableObject {
     /// date" / "no compatible model"). Errors surface through `updatePhase`.
     @Published public private(set) var updateNotice: String?
     @Published public private(set) var startupError: String?
+    /// Catalog models this device can run, for the manual selection screen.
+    /// Populated by `loadAvailableModels()`; empty until then.
+    @Published public private(set) var availableModels: [ModelManifest] = []
 
     // Services
     public let scheduler: InferenceScheduler
@@ -122,10 +125,7 @@ public final class AppShell: ObservableObject {
                 return
             }
             if auto && !settings.autoUpdateModels { return }
-            let profile = ProfileSelector.profile(for: cap, settings: settings)
-            try await updateCoordinator.update(to: manifest, profile: profile, snapshot: cap.snapshot)
-            activeModel = try await store.activeModel()
-            updatePhase = await updateCoordinator.phase
+            try await performUpdate(to: manifest, capability: cap)
         } catch let error as EdgeMindError {
             // Surface the real reason. Registry failures throw before the
             // coordinator runs, so its phase is still `.idle`; use the error.
@@ -135,6 +135,46 @@ public final class AppShell: ObservableObject {
             updatePhase = .failed(.manifestUnavailable(reason: error.localizedDescription))
             logger.error("update check failed: \(String(describing: error), privacy: .public)")
         }
+    }
+
+    /// Refresh the catalog and publish the models this device can run, for the
+    /// manual selection screen. Sits alongside auto-recommend — it never
+    /// installs anything by itself. Errors surface through `updatePhase`.
+    public func loadAvailableModels() async {
+        guard let cap = capability else { return }
+        do {
+            let catalog = try await registry.refresh()
+            availableModels = await registry.eligibleModels(for: cap, in: catalog)
+        } catch let error as EdgeMindError {
+            updatePhase = .failed(error)
+            logger.error("load models failed: \(String(describing: error), privacy: .public)")
+        } catch {
+            updatePhase = .failed(.manifestUnavailable(reason: error.localizedDescription))
+        }
+    }
+
+    /// User-driven install of a specific catalog model (manual override). Runs
+    /// the same verified download→verify→smoke-test→promote pipeline as
+    /// auto-update. Errors surface through `updatePhase`.
+    public func installModel(_ manifest: ModelManifest) async {
+        guard let cap = capability else { return }
+        updateNotice = nil
+        do {
+            try await performUpdate(to: manifest, capability: cap)
+        } catch let error as EdgeMindError {
+            updatePhase = .failed(error)
+            logger.error("install failed: \(String(describing: error), privacy: .public)")
+        } catch {
+            updatePhase = .failed(.manifestUnavailable(reason: error.localizedDescription))
+        }
+    }
+
+    /// Shared install step used by both auto-update and manual selection.
+    private func performUpdate(to manifest: ModelManifest, capability cap: DeviceCapability) async throws {
+        let profile = ProfileSelector.profile(for: cap, settings: settings)
+        try await updateCoordinator.update(to: manifest, profile: profile, snapshot: cap.snapshot)
+        activeModel = try await store.activeModel()
+        updatePhase = await updateCoordinator.phase
     }
 
     /// Called on backgrounding / memory warnings to free the loaded model.
@@ -149,10 +189,13 @@ public final class AppShell: ObservableObject {
             self.catalogURL = catalogURL
             self.trustedPublicKey = trustedPublicKey
         }
-        /// Placeholder config for previews/first-run. Replace with real values.
+        /// Default config: reads the signed catalog bundled with the app (a
+        /// `file://` URL — no catalog server needed) and pins the key that
+        /// signed it. Regenerate both with `Scripts/make-bundled-catalog.swift`.
         public static let `default` = Configuration(
-            catalogURL: URL(string: "https://models.edgemind.example/catalog.json")!,
-            trustedPublicKey: Data(repeating: 0, count: 32))
+            catalogURL: Bundle.module.url(forResource: "catalog", withExtension: "json")
+                ?? URL(string: "https://models.edgemind.example/catalog.json")!,
+            trustedPublicKey: Data(base64Encoded: "L1e+shDH1HjFJEsYu3QQObxLxTQgYfOo/XLPGhGEeFs=")!)
 
         #if DEBUG
         /// Local integration config: points at a `python3 -m http.server 8080`

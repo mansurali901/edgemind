@@ -30,18 +30,29 @@ public actor ModelRegistry {
     /// individually before it is trusted; unsigned/forged entries are dropped.
     @discardableResult
     public func refresh() async throws -> ModelCatalog {
-        var request = URLRequest(url: catalogURL)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.timeoutInterval = 20
+        let data: Data
+        if catalogURL.isFileURL {
+            // Bundled/static catalog: URLSession data tasks reject file:// URLs,
+            // so read it directly. Still fully signature-verified below.
+            do {
+                data = try Data(contentsOf: catalogURL)
+            } catch {
+                throw EdgeMindError.manifestUnavailable(reason: error.localizedDescription)
+            }
+        } else {
+            var request = URLRequest(url: catalogURL)
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.timeoutInterval = 20
 
-        let (data, response): (Data, URLResponse)
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch {
-            throw EdgeMindError.manifestUnavailable(reason: error.localizedDescription)
-        }
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw EdgeMindError.manifestUnavailable(reason: "bad-status")
+            let response: URLResponse
+            do {
+                (data, response) = try await session.data(for: request)
+            } catch {
+                throw EdgeMindError.manifestUnavailable(reason: error.localizedDescription)
+            }
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw EdgeMindError.manifestUnavailable(reason: "bad-status")
+            }
         }
 
         let decoded: ModelCatalog
@@ -74,6 +85,24 @@ public actor ModelRegistry {
             .filter { $0.estimatedMemoryBytes < capability.snapshot.totalRAMBytes }
             .filter { $0.sizeBytes < capability.snapshot.freeDiskBytes }
             .max { lhs, rhs in lhs.minDeviceScore < rhs.minDeviceScore }
+    }
+
+    /// Every model this device can run (fits score, memory, and free disk),
+    /// reduced to the newest version per `modelID` and sorted by tier
+    /// descending. Powers the manual model-selection screen.
+    public func eligibleModels(for capability: DeviceCapability,
+                               in catalog: ModelCatalog? = nil) -> [ModelManifest] {
+        let source = (catalog ?? cachedCatalog)?.models ?? []
+        var newest: [String: ModelManifest] = [:]
+        for manifest in source
+        where manifest.minDeviceScore <= capability.score
+            && manifest.estimatedMemoryBytes < capability.snapshot.totalRAMBytes
+            && manifest.sizeBytes < capability.snapshot.freeDiskBytes {
+            if let existing = newest[manifest.modelID],
+               SemanticVersion(existing.version) >= SemanticVersion(manifest.version) { continue }
+            newest[manifest.modelID] = manifest
+        }
+        return newest.values.sorted { $0.minDeviceScore > $1.minDeviceScore }
     }
 
     /// The manifest that a currently-installed model should update to, if a

@@ -27,6 +27,7 @@ var targets: [Target] = [
         name: "EdgeMind",
         dependencies: llamaEnabled ? ["llama"] : [],
         path: "Sources/EdgeMind",
+        resources: [.process("Resources/catalog.json")],
         swiftSettings: llamaEnabled ? [.define("EDGEMIND_LLAMA")] : []
     ),
     .testTarget(
