@@ -1,0 +1,18 @@
+# Swift Package Manager
+.build/
+.swiftpm/
+
+# Xcode
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+
+# Prebuilt binary dependency (rebuild via Scripts / build-xcframework.sh)
+Frameworks/llama.xcframework/
+
+# macOS
+.DS_Store
+
+# Tooling
+.qodo/
